@@ -1,5 +1,6 @@
 //! Poisson point processes — homogeneous and inhomogeneous.
 
+use crate::{err, GeomError};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
@@ -40,7 +41,28 @@ pub enum Window {
     },
 }
 
+/// Largest expected number of points that is sampled.
+pub const MAX_POINTS: f64 = 100_000.0;
+/// Largest grid side used for rasters.
+pub const MAX_GRID: usize = 2000;
+
 impl Window {
+    /// Finite, with a positive finite area.
+    pub fn validate(&self) -> Result<(), GeomError> {
+        let edges = [
+            self.rect_xmin(),
+            self.rect_xmax(),
+            self.rect_ymin(),
+            self.rect_ymax(),
+        ];
+        let ordered = edges[0] < edges[1] && edges[2] < edges[3];
+        if ordered && edges.iter().all(|v| v.is_finite()) && self.area().is_finite() {
+            Ok(())
+        } else {
+            err("window must be finite with positive area")
+        }
+    }
+
     pub fn area(&self) -> f64 {
         match self {
             Window::Rect {
@@ -121,26 +143,14 @@ pub struct HomogeneousPoisson {
 
 impl HomogeneousPoisson {
     pub fn new(intensity: f64, window: Window) -> Self {
-        assert!(intensity >= 0.0, "Intensity must be non-negative");
         Self { intensity, window }
     }
 
-    /// Generate a realization of the Poisson point process.
-    pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> Vec<Point2D> {
-        if self.intensity == 0.0 {
-            return Vec::new();
-        }
-        let area = self.window.area();
-        let mean_count = self.intensity * area;
-
-        // Number of points ~ Poisson(λ * area)
-        let n = poisson_sample(rng, mean_count);
-
-        let mut points = Vec::with_capacity(n);
-        for _ in 0..n {
-            points.push(self.sample_point_in_window(rng));
-        }
-        points
+    /// Sample a realization of the point process.
+    pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> Result<Vec<Point2D>, GeomError> {
+        self.window.validate()?;
+        let n = count(rng, self.intensity, self.window.area())?;
+        Ok((0..n).map(|_| self.sample_point_in_window(rng)).collect())
     }
 
     /// Expected number of points.
@@ -206,7 +216,6 @@ impl InhomogeneousPoisson {
     where
         F: Fn(f64, f64) -> f64 + Send + Sync + 'static,
     {
-        assert!(lambda_max > 0.0, "lambda_max must be positive");
         Self {
             intensity_fn: Box::new(intensity_fn),
             window,
@@ -214,27 +223,33 @@ impl InhomogeneousPoisson {
         }
     }
 
-    /// Generate a realization via Lewis-Shedler thinning.
-    pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> Vec<Point2D> {
-        let area = self.window.area();
-        let mean_count = self.lambda_max * area;
-        let n = poisson_sample(rng, mean_count);
-
+    /// Sample using thinning (Lewis-Shedler). The intensity function must stay
+    /// within `0..=lambda_max` wherever it is evaluated.
+    pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> Result<Vec<Point2D>, GeomError> {
+        self.window.validate()?;
+        if self.lambda_max <= 0.0 {
+            return err("lambda_max must be positive");
+        }
+        let n = count(rng, self.lambda_max, self.window.area())?;
         let mut points = Vec::new();
         for _ in 0..n {
-            // Sample uniformly, then thin
             let p = self.sample_uniform(rng);
-            let local_intensity = (self.intensity_fn)(p.x, p.y);
-            let accept_prob = local_intensity / self.lambda_max;
-            if rng.gen::<f64>() < accept_prob {
+            let local = (self.intensity_fn)(p.x, p.y);
+            if !(0.0..=self.lambda_max).contains(&local) {
+                return err("intensity function left 0..=lambda_max");
+            }
+            if rng.gen::<f64>() < local / self.lambda_max {
                 points.push(p);
             }
         }
-        points
+        Ok(points)
     }
 
     /// Approximate expected count via numerical integration.
     pub fn expected_count(&self, grid_res: usize) -> f64 {
+        if grid_res == 0 || grid_res > MAX_GRID || self.window.validate().is_err() {
+            return f64::NAN;
+        }
         let dx = self.window.width() / grid_res as f64;
         let dy = self.window.height() / grid_res as f64;
         let mut total = 0.0;
@@ -270,49 +285,38 @@ impl InhomogeneousPoisson {
     }
 }
 
-/// Sample from Poisson(λ) using Knuth's algorithm for small λ,
-/// and normal approximation for large λ.
+fn count<R: Rng + ?Sized>(rng: &mut R, intensity: f64, area: f64) -> Result<usize, GeomError> {
+    let mean = intensity * area;
+    if !(intensity >= 0.0 && mean <= MAX_POINTS) {
+        return err("intensity must be >= 0 with at most 100000 expected points");
+    }
+    Ok(poisson_sample(rng, mean))
+}
+
+/// Sample from a Poisson distribution. Returns 0 unless `lambda` is positive
+/// and finite.
 pub fn poisson_sample<R: Rng + ?Sized>(rng: &mut R, lambda: f64) -> usize {
-    if lambda < 30.0 {
-        // Knuth's algorithm
-        let l = (-lambda).exp();
-        let mut k = 0usize;
-        let mut p = 1.0;
-        loop {
-            p *= rng.gen::<f64>();
-            if p <= l {
-                break;
-            }
-            k += 1;
-        }
-        k
-    } else {
-        // Normal approximation (accurate enough for large λ)
-        use rand_distr::Normal;
-        let normal = Normal::new(lambda, lambda.sqrt()).unwrap();
-        let v: f64 = rng.sample(normal);
-        v.round().max(0.0) as usize
+    match rand_distr::Poisson::new(lambda) {
+        Ok(d) if lambda.is_finite() => rng.sample::<f64, _>(d) as usize,
+        _ => 0,
     }
 }
 
 /// Poisson PMF: P(X = k | λ).
 pub fn poisson_pmf(k: u32, lambda: f64) -> f64 {
-    if lambda <= 0.0 {
+    if !(lambda >= 0.0 && lambda.is_finite()) {
+        return f64::NAN;
+    }
+    if lambda == 0.0 {
         return if k == 0 { 1.0 } else { 0.0 };
     }
     let log_pmf = k as f64 * lambda.ln() - lambda - ln_factorial(k);
     log_pmf.exp()
 }
 
-/// Natural log of factorial.
+/// Natural log of the factorial.
 pub fn ln_factorial(n: u32) -> f64 {
-    // Stirling's approximation for large n
-    if n <= 20 {
-        (1..=n).map(|i| (i as f64).ln()).sum()
-    } else {
-        let n_f = n as f64;
-        n_f * n_f.ln() - n_f + 0.5 * (2.0 * std::f64::consts::PI * n_f).ln()
-    }
+    statrs::function::gamma::ln_gamma(f64::from(n) + 1.0)
 }
 
 #[cfg(test)]
@@ -346,8 +350,8 @@ mod tests {
         let ppp = HomogeneousPoisson::new(1.0, rect_window());
         let mut rng = thread_rng();
         let n_samples = 1000;
-        let mut counts: Vec<f64> = (0..n_samples)
-            .map(|_| ppp.sample(&mut rng).len() as f64)
+        let counts: Vec<f64> = (0..n_samples)
+            .map(|_| ppp.sample(&mut rng).unwrap().len() as f64)
             .collect();
         let mean = counts.iter().sum::<f64>() / n_samples as f64;
         // Expected mean = 100, allow 10% tolerance
@@ -358,14 +362,14 @@ mod tests {
     fn test_homogeneous_zero_intensity() {
         let ppp = HomogeneousPoisson::new(0.0, rect_window());
         let mut rng = thread_rng();
-        assert!(ppp.sample(&mut rng).is_empty());
+        assert!(ppp.sample(&mut rng).unwrap().is_empty());
     }
 
     #[test]
     fn test_homogeneous_points_in_window() {
         let ppp = HomogeneousPoisson::new(5.0, rect_window());
         let mut rng = thread_rng();
-        let points = ppp.sample(&mut rng);
+        let points = ppp.sample(&mut rng).unwrap();
         for p in &points {
             assert!(ppp.window.contains(p));
         }
@@ -426,7 +430,7 @@ mod tests {
     fn test_inhomogeneous_sample() {
         let ppp = InhomogeneousPoisson::new(|x, _y| x / 10.0, rect_window(), 1.0);
         let mut rng = thread_rng();
-        let points = ppp.sample(&mut rng);
+        let points = ppp.sample(&mut rng).unwrap();
         // All points should be in window
         for p in &points {
             assert!(ppp.window.contains(p));

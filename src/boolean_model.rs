@@ -1,6 +1,7 @@
 //! Boolean model — random grains (disks) centered on a point process.
 
 use crate::poisson::{HomogeneousPoisson, Point2D, Window};
+use crate::{err, GeomError};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
@@ -16,15 +17,34 @@ pub enum GrainDistribution {
 }
 
 impl GrainDistribution {
+    /// Sample one radius. NaN for invalid parameters.
     pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> f64 {
+        if !self.is_valid() {
+            return f64::NAN;
+        }
         match self {
             GrainDistribution::Constant(r) => *r,
-            GrainDistribution::Uniform { min, max } => rng.gen_range(*min..*max),
-            GrainDistribution::Exponential { mean } => {
-                use rand_distr::Exp;
-                let dist = Exp::new(1.0 / mean).unwrap();
-                rng.sample(dist)
-            }
+            GrainDistribution::Uniform { min, max } => min + (max - min) * rng.gen::<f64>(),
+            GrainDistribution::Exponential { mean } => -mean * (1.0 - rng.gen::<f64>()).ln(),
+        }
+    }
+
+    /// Radii are finite and not negative (an exponential mean is positive).
+    pub fn is_valid(&self) -> bool {
+        let ok = |v: f64| v >= 0.0 && v.is_finite();
+        match *self {
+            GrainDistribution::Constant(r) => ok(r),
+            GrainDistribution::Uniform { min, max } => ok(min) && ok(max) && min <= max,
+            GrainDistribution::Exponential { mean } => ok(mean) && mean > 0.0,
+        }
+    }
+
+    /// Mean of the squared radius, which sets the mean grain area.
+    pub fn mean_square(&self) -> f64 {
+        match *self {
+            GrainDistribution::Constant(r) => r * r,
+            GrainDistribution::Uniform { min, max } => (min * min + min * max + max * max) / 3.0,
+            GrainDistribution::Exponential { mean } => 2.0 * mean * mean,
         }
     }
 
@@ -54,22 +74,25 @@ impl BooleanModel {
         }
     }
 
-    /// Generate a realization: returns (center, radius) for each grain.
-    pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> Vec<(Point2D, f64)> {
-        let centers = self.ppp.sample(rng);
-        centers
+    /// Sample grains whose centres lie in the window. Grains centred outside
+    /// are not drawn, so coverage near the edges is lower than in the theory.
+    pub fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> Result<Vec<(Point2D, f64)>, GeomError> {
+        if !self.grain_distribution.is_valid() {
+            return err("invalid grain distribution");
+        }
+        let centers = self.ppp.sample(rng)?;
+        Ok(centers
             .into_iter()
             .map(|p| {
                 let r = self.grain_distribution.sample(rng);
                 (p, r)
             })
-            .collect()
+            .collect())
     }
 
     /// Theoretical coverage fraction: p = 1 - exp(-λ * E[π R²]).
     pub fn coverage_fraction(&self) -> f64 {
-        let mean_area = std::f64::consts::PI * self.grain_distribution.mean().powi(2);
-        1.0 - (-self.ppp.intensity * mean_area).exp()
+        1.0 - (-self.ppp.intensity * self.mean_grain_area()).exp()
     }
 
     /// Expected number of grains.
@@ -79,7 +102,7 @@ impl BooleanModel {
 
     /// Mean area of a single grain.
     pub fn mean_grain_area(&self) -> f64 {
-        std::f64::consts::PI * self.grain_distribution.mean().powi(2)
+        std::f64::consts::PI * self.grain_distribution.mean_square()
     }
 
     /// Mean perimeter of a single grain.
@@ -104,6 +127,9 @@ impl BooleanModel {
         window: &Window,
         grid_res: usize,
     ) -> f64 {
+        if grid_res == 0 || grid_res > crate::poisson::MAX_GRID || window.validate().is_err() {
+            return f64::NAN;
+        }
         let dx = window.width() / grid_res as f64;
         let dy = window.height() / grid_res as f64;
         let mut covered = 0u64;
@@ -124,7 +150,7 @@ impl BooleanModel {
         }
 
         if total == 0 {
-            0.0
+            f64::NAN
         } else {
             covered as f64 / total as f64
         }
@@ -192,7 +218,7 @@ mod tests {
     fn test_sample_grains() {
         let bm = make_model(1.0, 0.5);
         let mut rng = thread_rng();
-        let grains = bm.sample(&mut rng);
+        let grains = bm.sample(&mut rng).unwrap();
         for (p, r) in &grains {
             assert!(bm.ppp.window.contains(p));
             assert!(*r > 0.0);
@@ -214,7 +240,7 @@ mod tests {
         let mut rng = thread_rng();
         let mut coverages = Vec::new();
         for _ in 0..20 {
-            let grains = bm.sample(&mut rng);
+            let grains = bm.sample(&mut rng).unwrap();
             let est = bm.estimate_coverage(&grains, &bm.ppp.window, 50);
             coverages.push(est);
         }
@@ -238,7 +264,7 @@ mod tests {
         let ppp = HomogeneousPoisson::new(1.0, w);
         let bm = BooleanModel::new(ppp, GrainDistribution::Uniform { min: 0.1, max: 2.0 });
         let mut rng = thread_rng();
-        let grains = bm.sample(&mut rng);
+        let grains = bm.sample(&mut rng).unwrap();
         for (_, r) in &grains {
             assert!(*r >= 0.1 && *r <= 2.0);
         }
@@ -255,7 +281,7 @@ mod tests {
         let ppp = HomogeneousPoisson::new(1.0, w);
         let bm = BooleanModel::new(ppp, GrainDistribution::Exponential { mean: 1.0 });
         let mut rng = thread_rng();
-        let grains = bm.sample(&mut rng);
+        let grains = bm.sample(&mut rng).unwrap();
         for (_, r) in &grains {
             assert!(*r >= 0.0);
         }

@@ -17,7 +17,18 @@ pub struct MinkowskiFunctionals {
 
 impl MinkowskiFunctionals {
     /// Compute Minkowski functionals from a Boolean model realization on a grid.
+    ///
+    /// The perimeter is that of the pixel outline (a circle measures about 4/pi
+    /// too long). `grid_res` is held to 1..=2000; an invalid window gives NaN.
     pub fn from_grains(grains: &[(Point2D, f64)], window: &Window, grid_res: usize) -> Self {
+        if window.validate().is_err() {
+            return MinkowskiFunctionals {
+                area: f64::NAN,
+                perimeter: f64::NAN,
+                euler_characteristic: 0,
+            };
+        }
+        let grid_res = grid_res.clamp(1, crate::poisson::MAX_GRID);
         let dx = window.width() / grid_res as f64;
         let dy = window.height() / grid_res as f64;
 
@@ -52,29 +63,27 @@ impl MinkowskiFunctionals {
         let area = occupied as f64 * cell_area;
 
         // Perimeter = boundary edges × edge_length
-        let _cell_perim = 2.0 * (dx + dy); // Not needed, use boundary edges
-        let mut boundary_edges = 0u64;
+        // Outline: left/right sides have length dy, top/bottom sides dx
+        let mut perimeter = 0.0;
         for i in 0..grid_res {
             for j in 0..grid_res {
                 if !grid[i][j] {
                     continue;
                 }
-                // Check 4 neighbors
                 if i == 0 || !grid[i - 1][j] {
-                    boundary_edges += 1;
+                    perimeter += dy;
                 }
                 if i == grid_res - 1 || !grid[i + 1][j] {
-                    boundary_edges += 1;
+                    perimeter += dy;
                 }
                 if j == 0 || !grid[i][j - 1] {
-                    boundary_edges += 1;
+                    perimeter += dx;
                 }
                 if j == grid_res - 1 || !grid[i][j + 1] {
-                    boundary_edges += 1;
+                    perimeter += dx;
                 }
             }
         }
-        let perimeter = boundary_edges as f64 * dx; // Approximate with dx as edge length
 
         // Euler characteristic via 2x2 configuration counting
         // V - E + F approach on the pixel grid
@@ -93,6 +102,7 @@ impl MinkowskiFunctionals {
     pub fn theoretical_boolean_model(bm: &BooleanModel) -> Self {
         let lambda = bm.ppp.intensity;
         let mean_r = bm.grain_distribution.mean();
+        // Miles' formula for the Euler number uses pi (E r)^2
         let mean_area = std::f64::consts::PI * mean_r * mean_r;
         let mean_perim = 2.0 * std::f64::consts::PI * mean_r;
         let coverage = bm.coverage_fraction();
@@ -109,7 +119,7 @@ impl MinkowskiFunctionals {
         // Simplified: depends on grain shape
         let euler = (lambda * (1.0 - coverage) * bm.ppp.window.area()
             - lambda * lambda * (1.0 - coverage) * mean_area * bm.ppp.window.area())
-            as i64;
+        .round() as i64;
 
         MinkowskiFunctionals {
             area,
@@ -127,117 +137,26 @@ impl MinkowskiFunctionals {
     }
 }
 
-/// Count Euler characteristic of a binary image using 2x2 configuration counting.
-/// χ = Σ (c00 - c01 - c10 + c11) over all 2x2 blocks
-/// This is the standard digital image Euler characteristic formula.
-fn count_euler_characteristic(grid: &Vec<Vec<bool>>) -> i64 {
+/// Euler characteristic of the union of the closed occupied pixels: corners
+/// minus sides plus pixels. Pixels that share only a corner are connected.
+fn count_euler_characteristic(grid: &[Vec<bool>]) -> i64 {
     let n = grid.len();
-    if n == 0 {
-        return 0;
-    }
-    let m = grid[0].len();
-    if m == 0 {
-        return 0;
-    }
-
-    // Use connected components approach: count components - count holes
-    // First count connected components (4-connected foreground)
-    let components = count_components(grid, true);
-    // Count holes (4-connected background components that don't touch border)
-    let holes = count_holes(grid);
-
-    (components - holes) as i64
-}
-
-fn count_components(grid: &Vec<Vec<bool>>, target: bool) -> usize {
-    let n = grid.len();
-    let m = grid[0].len();
-    let mut visited = vec![vec![false; m]; n];
-    let mut count = 0;
-
-    for i in 0..n {
-        for j in 0..m {
-            if grid[i][j] == target && !visited[i][j] {
-                // Flood fill
-                let mut stack = vec![(i, j)];
-                while let Some((ci, cj)) = stack.pop() {
-                    if ci >= n || cj >= m {
-                        continue;
-                    }
-                    if visited[ci][cj] || grid[ci][cj] != target {
-                        continue;
-                    }
-                    visited[ci][cj] = true;
-                    if ci > 0 {
-                        stack.push((ci - 1, cj));
-                    }
-                    if ci + 1 < n {
-                        stack.push((ci + 1, cj));
-                    }
-                    if cj > 0 {
-                        stack.push((ci, cj - 1));
-                    }
-                    if cj + 1 < m {
-                        stack.push((ci, cj + 1));
-                    }
-                }
-                count += 1;
-            }
+    let m = grid.first().map_or(0, Vec::len);
+    let on = |i: usize, j: usize| i < n && j < m && grid[i][j];
+    let (mut corners, mut sides, mut faces) = (0i64, 0i64, 0i64);
+    for i in 0..=n {
+        for j in 0..=m {
+            let here = on(i, j);
+            let left = i > 0 && on(i - 1, j);
+            let below = j > 0 && on(i, j - 1);
+            let diagonal = i > 0 && j > 0 && on(i - 1, j - 1);
+            corners += i64::from(here || left || below || diagonal);
+            sides += i64::from(j < m && (here || left));
+            sides += i64::from(i < n && (here || below));
+            faces += i64::from(here);
         }
     }
-    count
-}
-
-fn count_holes(grid: &Vec<Vec<bool>>) -> usize {
-    let n = grid.len();
-    let m = grid[0].len();
-    if n < 3 || m < 3 {
-        return 0;
-    }
-
-    // Count background components that don't touch the border
-    let mut visited = vec![vec![false; m]; n];
-    let mut holes = 0;
-
-    for i in 0..n {
-        for j in 0..m {
-            if grid[i][j] || visited[i][j] {
-                continue;
-            }
-            let mut touches_border = false;
-            let mut stack = vec![(i, j)];
-            let mut component = Vec::new();
-            while let Some((ci, cj)) = stack.pop() {
-                if ci >= n || cj >= m {
-                    continue;
-                }
-                if visited[ci][cj] || grid[ci][cj] {
-                    continue;
-                }
-                visited[ci][cj] = true;
-                if ci == 0 || ci == n - 1 || cj == 0 || cj == m - 1 {
-                    touches_border = true;
-                }
-                component.push((ci, cj));
-                if ci > 0 {
-                    stack.push((ci - 1, cj));
-                }
-                if ci + 1 < n {
-                    stack.push((ci + 1, cj));
-                }
-                if cj > 0 {
-                    stack.push((ci, cj - 1));
-                }
-                if cj + 1 < m {
-                    stack.push((ci, cj + 1));
-                }
-            }
-            if !touches_border && !component.is_empty() {
-                holes += 1;
-            }
-        }
-    }
-    holes
+    corners - sides + faces
 }
 
 #[cfg(test)]
@@ -245,7 +164,6 @@ mod tests {
     use super::*;
     use crate::boolean_model::{BooleanModel, GrainDistribution};
     use crate::poisson::{HomogeneousPoisson, Window};
-    use rand::thread_rng;
 
     fn rect_window() -> Window {
         Window::Rect {

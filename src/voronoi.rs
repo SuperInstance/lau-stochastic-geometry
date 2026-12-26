@@ -1,6 +1,7 @@
 //! Voronoi tessellation from random points.
 
 use crate::poisson::Point2D;
+use crate::{err, GeomError};
 use serde::{Deserialize, Serialize};
 
 /// A Voronoi cell: the region closest to a given seed point.
@@ -52,28 +53,34 @@ pub struct VoronoiTessellation {
 }
 
 impl VoronoiTessellation {
-    /// Build Voronoi tessellation from seed points within a bounded window.
-    /// Uses a simple incremental clipping algorithm (Sutherland-Hodgman style).
-    pub fn from_points(points: Vec<Point2D>, window: crate::poisson::Window) -> Self {
-        if points.is_empty() {
-            return VoronoiTessellation {
-                cells: Vec::new(),
-                window,
-            };
+    /// Cells of distinct seeds, clipped to the window (a disk window is taken
+    /// as an inscribed 360-gon). At most 5000 seeds.
+    pub fn from_points(
+        points: Vec<Point2D>,
+        window: crate::poisson::Window,
+    ) -> Result<Self, GeomError> {
+        window.validate()?;
+        if points.len() > 5000 {
+            return err("at most 5000 seeds");
+        }
+        if points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+            return err("seeds must be finite");
+        }
+        let mut sorted: Vec<(f64, f64)> = points.iter().map(|p| (p.x, p.y)).collect();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        if sorted.windows(2).any(|w| w[0] == w[1]) {
+            return err("two seeds are at the same place");
         }
 
-        let cells: Vec<VoronoiCell> = points
+        let cells = points
             .iter()
-            .map(|seed| {
-                let vertices = compute_voronoi_cell(seed, &points, &window);
-                VoronoiCell {
-                    seed: seed.clone(),
-                    vertices,
-                }
+            .map(|seed| VoronoiCell {
+                seed: seed.clone(),
+                vertices: compute_voronoi_cell(seed, &points, &window),
             })
             .collect();
 
-        VoronoiTessellation { cells, window }
+        Ok(VoronoiTessellation { cells, window })
     }
 
     /// Total area of all cells.
@@ -106,17 +113,25 @@ fn compute_voronoi_cell(
     all_points: &[Point2D],
     window: &crate::poisson::Window,
 ) -> Vec<Point2D> {
-    // Start with the bounding rectangle as initial polygon
-    let mut polygon = vec![
-        Point2D::new(window.rect_xmin(), window.rect_ymin()),
-        Point2D::new(window.rect_xmax(), window.rect_ymin()),
-        Point2D::new(window.rect_xmax(), window.rect_ymax()),
-        Point2D::new(window.rect_xmin(), window.rect_ymax()),
-    ];
+    // Start with the window as a polygon
+    let mut polygon = match *window {
+        crate::poisson::Window::Disk { cx, cy, radius } => (0..360)
+            .map(|i| {
+                let a = f64::from(i).to_radians();
+                Point2D::new(cx + radius * a.cos(), cy + radius * a.sin())
+            })
+            .collect(),
+        _ => vec![
+            Point2D::new(window.rect_xmin(), window.rect_ymin()),
+            Point2D::new(window.rect_xmax(), window.rect_ymin()),
+            Point2D::new(window.rect_xmax(), window.rect_ymax()),
+            Point2D::new(window.rect_xmin(), window.rect_ymax()),
+        ],
+    };
 
     // Clip against each neighbor's bisector
     for other in all_points {
-        if (other.x - seed.x).abs() < 1e-12 && (other.y - seed.y).abs() < 1e-12 {
+        if other.x == seed.x && other.y == seed.y {
             continue;
         }
 
@@ -125,8 +140,8 @@ fn compute_voronoi_cell(
         let my = (seed.y + other.y) / 2.0;
 
         // Normal direction (from seed to other)
-        let nx = other.x - seed.x;
-        let ny = other.y - seed.y;
+        let nx = seed.x - other.x;
+        let ny = seed.y - other.y;
 
         // Clip polygon to the half-plane: (p - mid) · n ≥ 0
         // which is: nx*(p.x - mx) + ny*(p.y - my) >= 0
@@ -224,7 +239,7 @@ mod tests {
             Point2D::new(2.5, 7.5),
             Point2D::new(7.5, 7.5),
         ];
-        let tess = VoronoiTessellation::from_points(points, rect_window());
+        let tess = VoronoiTessellation::from_points(points, rect_window()).unwrap();
         assert_eq!(tess.cells.len(), 4);
         // Total area should be ~100
         let total = tess.total_area();
@@ -237,7 +252,7 @@ mod tests {
     #[test]
     fn test_voronoi_single_point() {
         let points = vec![Point2D::new(5.0, 5.0)];
-        let tess = VoronoiTessellation::from_points(points, rect_window());
+        let tess = VoronoiTessellation::from_points(points, rect_window()).unwrap();
         assert_eq!(tess.cells.len(), 1);
         let area = tess.cells[0].area();
         assert!((area - 100.0).abs() < 1.0, "Area was {area}");
@@ -245,7 +260,7 @@ mod tests {
 
     #[test]
     fn test_voronoi_empty() {
-        let tess = VoronoiTessellation::from_points(vec![], rect_window());
+        let tess = VoronoiTessellation::from_points(vec![], rect_window()).unwrap();
         assert!(tess.cells.is_empty());
     }
 
@@ -253,11 +268,11 @@ mod tests {
     fn test_voronoi_cell_areas_positive() {
         let ppp = HomogeneousPoisson::new(0.5, rect_window());
         let mut rng = thread_rng();
-        let points = ppp.sample(&mut rng);
+        let points = ppp.sample(&mut rng).unwrap();
         if points.len() < 2 {
             return;
         }
-        let tess = VoronoiTessellation::from_points(points, rect_window());
+        let tess = VoronoiTessellation::from_points(points, rect_window()).unwrap();
         for cell in &tess.cells {
             assert!(
                 cell.area() >= 0.0,
@@ -274,18 +289,18 @@ mod tests {
         let ppp_high = HomogeneousPoisson::new(1.0, w.clone());
         let mut rng = thread_rng();
 
-        let pts_low = ppp_low.sample(&mut rng);
-        let pts_high = ppp_high.sample(&mut rng);
+        let pts_low = ppp_low.sample(&mut rng).unwrap();
+        let pts_high = ppp_high.sample(&mut rng).unwrap();
 
         if pts_low.len() < 2 || pts_high.len() < 2 {
             return;
         }
 
-        let tess_low = VoronoiTessellation::from_points(pts_low, w.clone());
-        let tess_high = VoronoiTessellation::from_points(pts_high, w);
+        let tess_low = VoronoiTessellation::from_points(pts_low, w.clone()).unwrap();
+        let tess_high = VoronoiTessellation::from_points(pts_high, w).unwrap();
 
         // Higher density → smaller cells on average
-        if tess_low.cells.len() > 0 && tess_high.cells.len() > 0 {
+        if !tess_low.cells.is_empty() && !tess_high.cells.is_empty() {
             assert!(tess_low.mean_cell_area() > tess_high.mean_cell_area());
         }
     }
@@ -294,11 +309,11 @@ mod tests {
     fn test_voronoi_from_poisson_points() {
         let ppp = HomogeneousPoisson::new(0.3, rect_window());
         let mut rng = thread_rng();
-        let points = ppp.sample(&mut rng);
+        let points = ppp.sample(&mut rng).unwrap();
         if points.len() < 3 {
             return;
         }
-        let tess = VoronoiTessellation::from_points(points, rect_window());
+        let tess = VoronoiTessellation::from_points(points, rect_window()).unwrap();
         assert_eq!(tess.cells.len(), tess.cells.len()); // just verify no crash
     }
 
@@ -333,7 +348,7 @@ mod tests {
     #[test]
     fn test_voronoi_serialization() {
         let points = vec![Point2D::new(5.0, 5.0)];
-        let tess = VoronoiTessellation::from_points(points, rect_window());
+        let tess = VoronoiTessellation::from_points(points, rect_window()).unwrap();
         let json = serde_json::to_string(&tess).unwrap();
         let deserialized: VoronoiTessellation = serde_json::from_str(&json).unwrap();
         assert_eq!(deserialized.cells.len(), 1);

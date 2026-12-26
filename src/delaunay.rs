@@ -1,7 +1,9 @@
 //! Delaunay triangulation from random points.
 
 use crate::poisson::Point2D;
+use crate::{err, GeomError};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// A triangle defined by three vertex indices.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,118 +75,37 @@ pub struct DelaunayTriangulation {
 }
 
 impl DelaunayTriangulation {
-    /// Compute Delaunay triangulation using the Bowyer-Watson algorithm.
-    pub fn from_points(points: Vec<Point2D>) -> Self {
-        if points.len() < 3 {
-            return DelaunayTriangulation {
-                points,
-                triangles: Vec::new(),
-            };
+    /// Delaunay triangulation: a sweep triangulation of the convex hull, then
+    /// edge flips until every edge is locally Delaunay. Points must be finite
+    /// and distinct; at most 5000. Collinear input gives no triangles. The
+    /// predicates use f64 with a relative tolerance, not exact arithmetic.
+    pub fn from_points(points: Vec<Point2D>) -> Result<Self, GeomError> {
+        if points.len() > 5000 {
+            return err("at most 5000 points");
         }
-
-        let _n = points.len();
-        let mut pts = points;
-
-        // Create super-triangle that contains all points
-        let (xmin, xmax, ymin, ymax) = pts.iter().fold(
-            (f64::MAX, f64::MIN, f64::MAX, f64::MIN),
-            |(xn, xx, yn, yx), p| (xn.min(p.x), xx.max(p.x), yn.min(p.y), yx.max(p.y)),
-        );
-        let dx = xmax - xmin;
-        let dy = ymax - ymin;
-        let dmax = dx.max(dy);
-        let cx = (xmin + xmax) / 2.0;
-        let cy = (ymin + ymax) / 2.0;
-
-        // Super-triangle vertices
-        let p_super0 = Point2D::new(cx - 20.0 * dmax, cy - dmax);
-        let p_super1 = Point2D::new(cx, cy + 20.0 * dmax);
-        let p_super2 = Point2D::new(cx + 20.0 * dmax, cy - dmax);
-
-        let n_orig = pts.len();
-        pts.push(p_super0);
-        pts.push(p_super1);
-        pts.push(p_super2);
-
-        let s0 = n_orig;
-        let s1 = n_orig + 1;
-        let s2 = n_orig + 2;
-
-        // Start with super-triangle
-        let mut triangles = vec![Triangle {
-            i: s0,
-            j: s1,
-            k: s2,
-        }];
-
-        // Add points one by one
-        for pi in 0..n_orig {
-            let p = &pts[pi];
-
-            // Find bad triangles (point inside circumcircle)
-            let mut bad = Vec::new();
-            for (ti, tri) in triangles.iter().enumerate() {
-                if tri.in_circumcircle(&pts, p) {
-                    bad.push(ti);
-                }
-            }
-
-            // Find boundary polygon of bad triangles
-            let mut polygon = Vec::new();
-            for (idx, &ti) in bad.iter().enumerate() {
-                let tri = &triangles[ti];
-                let edges = [(tri.i, tri.j), (tri.j, tri.k), (tri.k, tri.i)];
-                for (ea, eb) in edges {
-                    let mut shared = false;
-                    for (idx2, &tj) in bad.iter().enumerate() {
-                        if idx == idx2 {
-                            continue;
-                        }
-                        let tri2 = &triangles[tj];
-                        let edges2 = [(tri2.i, tri2.j), (tri2.j, tri2.k), (tri2.k, tri2.i)];
-                        for (e2a, e2b) in edges2 {
-                            if (ea == e2a && eb == e2b) || (ea == e2b && eb == e2a) {
-                                shared = true;
-                                break;
-                            }
-                        }
-                        if shared {
-                            break;
-                        }
-                    }
-                    if !shared {
-                        polygon.push((ea, eb));
-                    }
-                }
-            }
-
-            // Remove bad triangles (reverse order)
-            let mut bad_sorted = bad;
-            bad_sorted.sort_unstable();
-            for &ti in bad_sorted.iter().rev() {
-                triangles.remove(ti);
-            }
-
-            // Create new triangles
-            for (ea, eb) in polygon {
-                triangles.push(Triangle {
-                    i: ea,
-                    j: eb,
-                    k: pi,
-                });
-            }
+        if points
+            .iter()
+            .any(|p| !(p.x.abs() <= 1e60 && p.y.abs() <= 1e60))
+        {
+            return err("points must be finite and at most 1e60 in size");
         }
-
-        // Remove triangles that share vertices with super-triangle
-        triangles.retain(|t| t.i < n_orig && t.j < n_orig && t.k < n_orig);
-
-        // Remove super-triangle points
-        pts.truncate(n_orig);
-
-        DelaunayTriangulation {
-            points: pts,
-            triangles,
+        let mut order: Vec<usize> = (0..points.len()).collect();
+        order.sort_by(|&a, &b| {
+            (points[a].x.total_cmp(&points[b].x)).then(points[a].y.total_cmp(&points[b].y))
+        });
+        if order
+            .windows(2)
+            .any(|w| points[w[0]].x == points[w[1]].x && points[w[0]].y == points[w[1]].y)
+        {
+            return err("two points are at the same place");
         }
+        let mut tris = sweep(&points, &order);
+        flip_to_delaunay(&points, &mut tris)?;
+        let triangles = tris
+            .into_iter()
+            .map(|[i, j, k]| Triangle { i, j, k })
+            .collect();
+        Ok(DelaunayTriangulation { points, triangles })
     }
 
     /// Total area of all triangles.
@@ -235,21 +156,127 @@ impl DelaunayTriangulation {
         edges.len()
     }
 
-    /// Check if the triangulation is valid (no point inside any circumcircle).
+    /// Check that no point lies inside the circumcircle of any triangle.
     pub fn is_delaunay(&self) -> bool {
-        for tri in &self.triangles {
-            let (center, radius) = tri.circumcircle(&self.points);
-            for (pi, p) in self.points.iter().enumerate() {
-                if pi == tri.i || pi == tri.j || pi == tri.k {
-                    continue;
+        self.triangles.iter().all(|t| {
+            let mut v = [t.i, t.j, t.k];
+            if orient(&self.points, v[0], v[1], v[2]) < 0 {
+                v.swap(1, 2);
+            }
+            (0..self.points.len()).all(|p| v.contains(&p) || !inside(&self.points, v, p))
+        })
+    }
+}
+
+/// +1 counter-clockwise, -1 clockwise, 0 collinear within rounding.
+fn orient(p: &[Point2D], a: usize, b: usize, c: usize) -> i8 {
+    let l = (p[b].x - p[a].x) * (p[c].y - p[a].y);
+    let r = (p[b].y - p[a].y) * (p[c].x - p[a].x);
+    if (l - r).abs() <= 1e-14 * (l.abs() + r.abs()) {
+        0
+    } else if l > r {
+        1
+    } else {
+        -1
+    }
+}
+
+/// Is `d` strictly inside the circle through the counter-clockwise triangle?
+fn inside(p: &[Point2D], t: [usize; 3], d: usize) -> bool {
+    let row = |i: usize| {
+        let (x, y) = (p[i].x - p[d].x, p[i].y - p[d].y);
+        (x, y, x * x + y * y)
+    };
+    let (a, b, c) = (row(t[0]), row(t[1]), row(t[2]));
+    let terms = [
+        a.2 * b.0 * c.1,
+        -a.2 * c.0 * b.1,
+        b.2 * c.0 * a.1,
+        -b.2 * a.0 * c.1,
+        c.2 * a.0 * b.1,
+        -c.2 * b.0 * a.1,
+    ];
+    let det: f64 = terms.iter().sum();
+    det > 1e-12 * terms.iter().map(|t| t.abs()).sum::<f64>()
+}
+
+/// Add points from left to right, joining each to the hull edges it can see.
+fn sweep(p: &[Point2D], order: &[usize]) -> Vec<[usize; 3]> {
+    let mut tris = Vec::new();
+    let Some(k) = (2..order.len()).find(|&k| orient(p, order[0], order[1], order[k]) != 0) else {
+        return tris;
+    };
+    let apex = order[k];
+    let mut chain = order[..k].to_vec();
+    if orient(p, chain[0], chain[1], apex) < 0 {
+        chain.reverse();
+    }
+    for w in chain.windows(2) {
+        tris.push([w[0], w[1], apex]);
+    }
+    // counter-clockwise hull
+    let mut hull = chain;
+    hull.push(apex);
+    for &q in &order[k + 1..] {
+        let n = hull.len();
+        let sees: Vec<bool> = (0..n)
+            .map(|i| orient(p, hull[i], hull[(i + 1) % n], q) < 0)
+            .collect();
+        // the visible edges are one run; find where it starts
+        let Some(first) = (0..n).find(|&i| sees[i] && !sees[(i + n - 1) % n]) else {
+            continue;
+        };
+        let len = (0..n).take_while(|&s| sees[(first + s) % n]).count();
+        for s in 0..len {
+            let (a, b) = (hull[(first + s) % n], hull[(first + s + 1) % n]);
+            tris.push([b, a, q]);
+        }
+        let mut next = vec![q];
+        next.extend((0..=n - len).map(|s| hull[(first + len + s) % n]));
+        hull = next;
+    }
+    tris
+}
+
+fn flip_to_delaunay(p: &[Point2D], tris: &mut [[usize; 3]]) -> Result<(), GeomError> {
+    for _pass in 0..4 * p.len() + 50 {
+        // directed edge -> (triangle, opposite vertex)
+        let mut edges = HashMap::new();
+        for (t, v) in tris.iter().enumerate() {
+            for e in 0..3 {
+                edges.insert((v[e], v[(e + 1) % 3]), (t, v[(e + 2) % 3]));
+            }
+        }
+        let mut touched = vec![false; tris.len()];
+        let mut flipped = false;
+        for t in 0..tris.len() {
+            for e in 0..3 {
+                if touched[t] {
+                    break;
                 }
-                if center.distance_to(p) < radius - 1e-8 {
-                    return false;
+                let v = tris[t];
+                let (a, b, c) = (v[e], v[(e + 1) % 3], v[(e + 2) % 3]);
+                let Some(&(u, d)) = edges.get(&(b, a)) else {
+                    continue;
+                };
+                if !touched[u]
+                    && inside(p, v, d)
+                    && orient(p, a, d, c) > 0
+                    && orient(p, d, b, c) > 0
+                {
+                    tris[t] = [a, d, c];
+                    tris[u] = [d, b, c];
+                    touched[t] = true;
+                    touched[u] = true;
+                    flipped = true;
                 }
             }
         }
-        true
+        if !flipped {
+            return Ok(());
+        }
     }
+    err("edge flipping did not finish (points too close to degenerate)")
 }
 
 #[cfg(test)]
@@ -266,7 +293,7 @@ mod tests {
             Point2D::new(0.0, 1.0),
             Point2D::new(1.0, 1.0),
         ];
-        let dt = DelaunayTriangulation::from_points(points);
+        let dt = DelaunayTriangulation::from_points(points).unwrap();
         // A quad should triangulate to exactly 2 triangles
         assert_eq!(dt.triangles.len(), 2);
     }
@@ -278,7 +305,7 @@ mod tests {
             Point2D::new(4.0, 0.0),
             Point2D::new(0.0, 3.0),
         ];
-        let dt = DelaunayTriangulation::from_points(points);
+        let dt = DelaunayTriangulation::from_points(points).unwrap();
         assert_eq!(dt.triangles.len(), 1);
         let area = dt.triangles[0].area(&dt.points);
         assert!((area - 6.0).abs() < 1e-10, "Area was {area}");
@@ -294,24 +321,24 @@ mod tests {
         };
         let ppp = HomogeneousPoisson::new(0.3, w);
         let mut rng = thread_rng();
-        let points = ppp.sample(&mut rng);
+        let points = ppp.sample(&mut rng).unwrap();
         if points.len() < 3 {
             return;
         }
-        let dt = DelaunayTriangulation::from_points(points);
+        let dt = DelaunayTriangulation::from_points(points).unwrap();
         assert!(dt.is_delaunay(), "Triangulation is not Delaunay valid");
     }
 
     #[test]
     fn test_delaunay_empty() {
-        let dt = DelaunayTriangulation::from_points(vec![]);
+        let dt = DelaunayTriangulation::from_points(vec![]).unwrap();
         assert!(dt.triangles.is_empty());
     }
 
     #[test]
     fn test_delaunay_two_points() {
         let points = vec![Point2D::new(0.0, 0.0), Point2D::new(1.0, 1.0)];
-        let dt = DelaunayTriangulation::from_points(points);
+        let dt = DelaunayTriangulation::from_points(points).unwrap();
         assert!(dt.triangles.is_empty());
     }
 
@@ -325,11 +352,11 @@ mod tests {
         };
         let ppp = HomogeneousPoisson::new(0.5, w);
         let mut rng = thread_rng();
-        let points = ppp.sample(&mut rng);
+        let points = ppp.sample(&mut rng).unwrap();
         if points.len() < 3 {
             return;
         }
-        let dt = DelaunayTriangulation::from_points(points);
+        let dt = DelaunayTriangulation::from_points(points).unwrap();
         // Euler formula: T ≤ 2n - 5 for convex hull
         let n = dt.points.len();
         assert!(dt.triangles.len() <= 2 * n - 2);
@@ -345,11 +372,11 @@ mod tests {
         };
         let ppp = HomogeneousPoisson::new(1.0, w);
         let mut rng = thread_rng();
-        let points = ppp.sample(&mut rng);
+        let points = ppp.sample(&mut rng).unwrap();
         if points.len() < 3 {
             return;
         }
-        let dt = DelaunayTriangulation::from_points(points);
+        let dt = DelaunayTriangulation::from_points(points).unwrap();
         if !dt.triangles.is_empty() {
             assert!(dt.mean_edge_length() > 0.0);
         }
@@ -362,7 +389,7 @@ mod tests {
             Point2D::new(2.0, 0.0),
             Point2D::new(1.0, 1.0),
         ];
-        let dt = DelaunayTriangulation::from_points(points);
+        let dt = DelaunayTriangulation::from_points(points).unwrap();
         let (center, radius) = dt.triangles[0].circumcircle(&dt.points);
         assert!((center.x - 1.0).abs() < 1e-8, "cx={}", center.x);
         assert!(radius > 0.0);
@@ -375,7 +402,7 @@ mod tests {
             Point2D::new(3.0, 0.0),
             Point2D::new(0.0, 4.0),
         ];
-        let dt = DelaunayTriangulation::from_points(points);
+        let dt = DelaunayTriangulation::from_points(points).unwrap();
         let perim = dt.triangles[0].perimeter(&dt.points);
         assert!((perim - 12.0).abs() < 1e-10);
     }
@@ -387,7 +414,7 @@ mod tests {
             Point2D::new(1.0, 0.0),
             Point2D::new(0.0, 1.0),
         ];
-        let dt = DelaunayTriangulation::from_points(points);
+        let dt = DelaunayTriangulation::from_points(points).unwrap();
         let json = serde_json::to_string(&dt).unwrap();
         let deserialized: DelaunayTriangulation = serde_json::from_str(&json).unwrap();
         assert_eq!(deserialized.triangles.len(), 1);
