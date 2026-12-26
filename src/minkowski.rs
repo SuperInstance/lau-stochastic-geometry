@@ -2,7 +2,7 @@
 
 use crate::boolean_model::BooleanModel;
 use crate::poisson::{Point2D, Window};
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 /// Minkowski functionals for a 2D random set.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,11 +17,7 @@ pub struct MinkowskiFunctionals {
 
 impl MinkowskiFunctionals {
     /// Compute Minkowski functionals from a Boolean model realization on a grid.
-    pub fn from_grains(
-        grains: &[(Point2D, f64)],
-        window: &Window,
-        grid_res: usize,
-    ) -> Self {
+    pub fn from_grains(grains: &[(Point2D, f64)], window: &Window, grid_res: usize) -> Self {
         let dx = window.width() / grid_res as f64;
         let dy = window.height() / grid_res as f64;
 
@@ -64,10 +60,18 @@ impl MinkowskiFunctionals {
                     continue;
                 }
                 // Check 4 neighbors
-                if i == 0 || !grid[i - 1][j] { boundary_edges += 1; }
-                if i == grid_res - 1 || !grid[i + 1][j] { boundary_edges += 1; }
-                if j == 0 || !grid[i][j - 1] { boundary_edges += 1; }
-                if j == grid_res - 1 || !grid[i][j + 1] { boundary_edges += 1; }
+                if i == 0 || !grid[i - 1][j] {
+                    boundary_edges += 1;
+                }
+                if i == grid_res - 1 || !grid[i + 1][j] {
+                    boundary_edges += 1;
+                }
+                if j == 0 || !grid[i][j - 1] {
+                    boundary_edges += 1;
+                }
+                if j == grid_res - 1 || !grid[i][j + 1] {
+                    boundary_edges += 1;
+                }
             }
         }
         let perimeter = boundary_edges as f64 * dx; // Approximate with dx as edge length
@@ -104,7 +108,8 @@ impl MinkowskiFunctionals {
         // E[χ] ≈ λ * (1-p) * window_area - λ² * (1-p) * mean_area * window_area
         // Simplified: depends on grain shape
         let euler = (lambda * (1.0 - coverage) * bm.ppp.window.area()
-            - lambda * lambda * (1.0 - coverage) * mean_area * bm.ppp.window.area()) as i64;
+            - lambda * lambda * (1.0 - coverage) * mean_area * bm.ppp.window.area())
+            as i64;
 
         MinkowskiFunctionals {
             area,
@@ -127,9 +132,13 @@ impl MinkowskiFunctionals {
 /// This is the standard digital image Euler characteristic formula.
 fn count_euler_characteristic(grid: &Vec<Vec<bool>>) -> i64 {
     let n = grid.len();
-    if n == 0 { return 0; }
+    if n == 0 {
+        return 0;
+    }
     let m = grid[0].len();
-    if m == 0 { return 0; }
+    if m == 0 {
+        return 0;
+    }
 
     // Use connected components approach: count components - count holes
     // First count connected components (4-connected foreground)
@@ -152,13 +161,25 @@ fn count_components(grid: &Vec<Vec<bool>>, target: bool) -> usize {
                 // Flood fill
                 let mut stack = vec![(i, j)];
                 while let Some((ci, cj)) = stack.pop() {
-                    if ci >= n || cj >= m { continue; }
-                    if visited[ci][cj] || grid[ci][cj] != target { continue; }
+                    if ci >= n || cj >= m {
+                        continue;
+                    }
+                    if visited[ci][cj] || grid[ci][cj] != target {
+                        continue;
+                    }
                     visited[ci][cj] = true;
-                    if ci > 0 { stack.push((ci - 1, cj)); }
-                    if ci + 1 < n { stack.push((ci + 1, cj)); }
-                    if cj > 0 { stack.push((ci, cj - 1)); }
-                    if cj + 1 < m { stack.push((ci, cj + 1)); }
+                    if ci > 0 {
+                        stack.push((ci - 1, cj));
+                    }
+                    if ci + 1 < n {
+                        stack.push((ci + 1, cj));
+                    }
+                    if cj > 0 {
+                        stack.push((ci, cj - 1));
+                    }
+                    if cj + 1 < m {
+                        stack.push((ci, cj + 1));
+                    }
                 }
                 count += 1;
             }
@@ -170,7 +191,9 @@ fn count_components(grid: &Vec<Vec<bool>>, target: bool) -> usize {
 fn count_holes(grid: &Vec<Vec<bool>>) -> usize {
     let n = grid.len();
     let m = grid[0].len();
-    if n < 3 || m < 3 { return 0; }
+    if n < 3 || m < 3 {
+        return 0;
+    }
 
     // Count background components that don't touch the border
     let mut visited = vec![vec![false; m]; n];
@@ -178,22 +201,36 @@ fn count_holes(grid: &Vec<Vec<bool>>) -> usize {
 
     for i in 0..n {
         for j in 0..m {
-            if grid[i][j] || visited[i][j] { continue; }
+            if grid[i][j] || visited[i][j] {
+                continue;
+            }
             let mut touches_border = false;
             let mut stack = vec![(i, j)];
             let mut component = Vec::new();
             while let Some((ci, cj)) = stack.pop() {
-                if ci >= n || cj >= m { continue; }
-                if visited[ci][cj] || grid[ci][cj] { continue; }
+                if ci >= n || cj >= m {
+                    continue;
+                }
+                if visited[ci][cj] || grid[ci][cj] {
+                    continue;
+                }
                 visited[ci][cj] = true;
                 if ci == 0 || ci == n - 1 || cj == 0 || cj == m - 1 {
                     touches_border = true;
                 }
                 component.push((ci, cj));
-                if ci > 0 { stack.push((ci - 1, cj)); }
-                if ci + 1 < n { stack.push((ci + 1, cj)); }
-                if cj > 0 { stack.push((ci, cj - 1)); }
-                if cj + 1 < m { stack.push((ci, cj + 1)); }
+                if ci > 0 {
+                    stack.push((ci - 1, cj));
+                }
+                if ci + 1 < n {
+                    stack.push((ci + 1, cj));
+                }
+                if cj > 0 {
+                    stack.push((ci, cj - 1));
+                }
+                if cj + 1 < m {
+                    stack.push((ci, cj + 1));
+                }
             }
             if !touches_border && !component.is_empty() {
                 holes += 1;
@@ -211,7 +248,12 @@ mod tests {
     use rand::thread_rng;
 
     fn rect_window() -> Window {
-        Window::Rect { xmin: 0.0, xmax: 10.0, ymin: 0.0, ymax: 10.0 }
+        Window::Rect {
+            xmin: 0.0,
+            xmax: 10.0,
+            ymin: 0.0,
+            ymax: 10.0,
+        }
     }
 
     #[test]
@@ -222,7 +264,8 @@ mod tests {
         assert!(
             (mf.area - expected_area).abs() < 3.0,
             "Area: got {}, expected ~{}",
-            mf.area, expected_area
+            mf.area,
+            expected_area
         );
     }
 
@@ -249,16 +292,14 @@ mod tests {
 
     #[test]
     fn test_minkowski_two_disks() {
-        let grains = vec![
-            (Point2D::new(2.0, 5.0), 1.0),
-            (Point2D::new(8.0, 5.0), 1.0),
-        ];
+        let grains = vec![(Point2D::new(2.0, 5.0), 1.0), (Point2D::new(8.0, 5.0), 1.0)];
         let mf = MinkowskiFunctionals::from_grains(&grains, &rect_window(), 200);
         let expected_area = 2.0 * std::f64::consts::PI;
         assert!(
             (mf.area - expected_area).abs() < 3.0,
             "Two disks area: got {}, expected ~{}",
-            mf.area, expected_area
+            mf.area,
+            expected_area
         );
         // Euler characteristic should be 2 (two components)
         assert!(mf.euler_characteristic > 0);
@@ -266,10 +307,7 @@ mod tests {
 
     #[test]
     fn test_minkowski_overlapping_disks() {
-        let grains = vec![
-            (Point2D::new(4.0, 5.0), 2.0),
-            (Point2D::new(6.0, 5.0), 2.0),
-        ];
+        let grains = vec![(Point2D::new(4.0, 5.0), 2.0), (Point2D::new(6.0, 5.0), 2.0)];
         let mf = MinkowskiFunctionals::from_grains(&grains, &rect_window(), 200);
         // Overlapping → Euler characteristic should be 1
         assert!(
@@ -285,10 +323,7 @@ mod tests {
         let mf = MinkowskiFunctionals::from_grains(&grains, &rect_window(), 500);
         let ratio = mf.isoperimetric_ratio();
         // Should be close to 1 for a disk
-        assert!(
-            ratio > 0.5 && ratio < 1.5,
-            "Isoperimetric ratio: {ratio}"
-        );
+        assert!(ratio > 0.5 && ratio < 1.5, "Isoperimetric ratio: {ratio}");
     }
 
     #[test]

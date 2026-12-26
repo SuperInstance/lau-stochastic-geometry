@@ -1,7 +1,7 @@
 //! Delaunay triangulation from random points.
 
 use crate::poisson::Point2D;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 /// A triangle defined by three vertex indices.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,9 +88,7 @@ impl DelaunayTriangulation {
         // Create super-triangle that contains all points
         let (xmin, xmax, ymin, ymax) = pts.iter().fold(
             (f64::MAX, f64::MIN, f64::MAX, f64::MIN),
-            |(xn, xx, yn, yx), p| {
-                (xn.min(p.x), xx.max(p.x), yn.min(p.y), yx.max(p.y))
-            },
+            |(xn, xx, yn, yx), p| (xn.min(p.x), xx.max(p.x), yn.min(p.y), yx.max(p.y)),
         );
         let dx = xmax - xmin;
         let dy = ymax - ymin;
@@ -113,7 +111,11 @@ impl DelaunayTriangulation {
         let s2 = n_orig + 2;
 
         // Start with super-triangle
-        let mut triangles = vec![Triangle { i: s0, j: s1, k: s2 }];
+        let mut triangles = vec![Triangle {
+            i: s0,
+            j: s1,
+            k: s2,
+        }];
 
         // Add points one by one
         for pi in 0..n_orig {
@@ -165,19 +167,24 @@ impl DelaunayTriangulation {
 
             // Create new triangles
             for (ea, eb) in polygon {
-                triangles.push(Triangle { i: ea, j: eb, k: pi });
+                triangles.push(Triangle {
+                    i: ea,
+                    j: eb,
+                    k: pi,
+                });
             }
         }
 
         // Remove triangles that share vertices with super-triangle
-        triangles.retain(|t| {
-            t.i < n_orig && t.j < n_orig && t.k < n_orig
-        });
+        triangles.retain(|t| t.i < n_orig && t.j < n_orig && t.k < n_orig);
 
         // Remove super-triangle points
         pts.truncate(n_orig);
 
-        DelaunayTriangulation { points: pts, triangles }
+        DelaunayTriangulation {
+            points: pts,
+            triangles,
+        }
     }
 
     /// Total area of all triangles.
@@ -209,7 +216,11 @@ impl DelaunayTriangulation {
             }
         }
 
-        if count == 0 { 0.0 } else { total / count as f64 }
+        if count == 0 {
+            0.0
+        } else {
+            total / count as f64
+        }
     }
 
     /// Number of edges.
@@ -275,7 +286,12 @@ mod tests {
 
     #[test]
     fn test_delaunay_is_valid() {
-        let w = Window::Rect { xmin: 0.0, xmax: 10.0, ymin: 0.0, ymax: 10.0 };
+        let w = Window::Rect {
+            xmin: 0.0,
+            xmax: 10.0,
+            ymin: 0.0,
+            ymax: 10.0,
+        };
         let ppp = HomogeneousPoisson::new(0.3, w);
         let mut rng = thread_rng();
         let points = ppp.sample(&mut rng);
@@ -301,7 +317,12 @@ mod tests {
 
     #[test]
     fn test_delaunay_from_poisson() {
-        let w = Window::Rect { xmin: 0.0, xmax: 10.0, ymin: 0.0, ymax: 10.0 };
+        let w = Window::Rect {
+            xmin: 0.0,
+            xmax: 10.0,
+            ymin: 0.0,
+            ymax: 10.0,
+        };
         let ppp = HomogeneousPoisson::new(0.5, w);
         let mut rng = thread_rng();
         let points = ppp.sample(&mut rng);
@@ -316,7 +337,12 @@ mod tests {
 
     #[test]
     fn test_mean_edge_length_positive() {
-        let w = Window::Rect { xmin: 0.0, xmax: 10.0, ymin: 0.0, ymax: 10.0 };
+        let w = Window::Rect {
+            xmin: 0.0,
+            xmax: 10.0,
+            ymin: 0.0,
+            ymax: 10.0,
+        };
         let ppp = HomogeneousPoisson::new(1.0, w);
         let mut rng = thread_rng();
         let points = ppp.sample(&mut rng);

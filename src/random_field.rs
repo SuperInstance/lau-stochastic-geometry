@@ -4,7 +4,7 @@ use crate::poisson::Window;
 use nalgebra::DMatrix;
 use rand::Rng;
 use rand_distr::Normal;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 /// Parameters for the Matérn covariance kernel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,7 +22,11 @@ impl MaternParams {
         assert!(sigma_sq > 0.0);
         assert!(range > 0.0);
         assert!(smoothness > 0.0);
-        Self { sigma_sq, range, smoothness }
+        Self {
+            sigma_sq,
+            range,
+            smoothness,
+        }
     }
 
     /// Matérn covariance function C(h).
@@ -36,9 +40,7 @@ impl MaternParams {
         // Approximate modified Bessel function K_ν using different approaches
         let k_nu = bessel_k(self.smoothness, scaled_h);
 
-        self.sigma_sq
-            * 2.0_f64.powf(1.0 - self.smoothness)
-            / gamma(self.smoothness)
+        self.sigma_sq * 2.0_f64.powf(1.0 - self.smoothness) / gamma(self.smoothness)
             * scaled_h.powf(self.smoothness)
             * k_nu
     }
@@ -90,8 +92,7 @@ impl GaussianRandomField {
         let mut cov_data = vec![0.0; total * total];
         for i in 0..total {
             for j in i..total {
-                let h = ((coords[i].0 - coords[j].0).powi(2)
-                    + (coords[i].1 - coords[j].1).powi(2))
+                let h = ((coords[i].0 - coords[j].0).powi(2) + (coords[i].1 - coords[j].1).powi(2))
                     .sqrt();
                 let c = self.params.covariance(h);
                 cov_data[i * total + j] = c;
@@ -170,8 +171,7 @@ impl GaussianRandomField {
         let mut cov_data = vec![0.0; total * total];
         for i in 0..total {
             for j in i..total {
-                let h = ((coords[i].0 - coords[j].0).powi(2)
-                    + (coords[i].1 - coords[j].1).powi(2))
+                let h = ((coords[i].0 - coords[j].0).powi(2) + (coords[i].1 - coords[j].1).powi(2))
                     .sqrt();
                 let c = MaternParams::exponential_covariance(sigma_sq, range, h);
                 cov_data[i * total + j] = c;
@@ -302,8 +302,7 @@ fn gamma(x: f64) -> f64 {
     ];
 
     if x < 0.5 {
-        return std::f64::consts::PI
-            / ((std::f64::consts::PI * x).sin() * gamma(1.0 - x));
+        return std::f64::consts::PI / ((std::f64::consts::PI * x).sin() * gamma(1.0 - x));
     }
 
     let x = x - 1.0;
@@ -322,7 +321,12 @@ mod tests {
     use rand::thread_rng;
 
     fn rect_window() -> Window {
-        Window::Rect { xmin: 0.0, xmax: 1.0, ymin: 0.0, ymax: 1.0 }
+        Window::Rect {
+            xmin: 0.0,
+            xmax: 1.0,
+            ymin: 0.0,
+            ymax: 1.0,
+        }
     }
 
     #[test]
@@ -344,7 +348,11 @@ mod tests {
     fn test_matern_covariance_positive() {
         let params = MaternParams::new(2.0, 0.5, 1.5);
         for h in [0.0, 0.1, 0.5, 1.0, 2.0, 5.0] {
-            assert!(params.covariance(h) >= 0.0, "C({h}) = {}", params.covariance(h));
+            assert!(
+                params.covariance(h) >= 0.0,
+                "C({h}) = {}",
+                params.covariance(h)
+            );
         }
     }
 
@@ -406,10 +414,7 @@ mod tests {
         }
 
         let overall_mean: f64 = means.iter().sum::<f64>() / means.len() as f64;
-        assert!(
-            overall_mean.abs() < 2.0,
-            "Overall mean = {overall_mean}"
-        );
+        assert!(overall_mean.abs() < 2.0, "Overall mean = {overall_mean}");
     }
 
     #[test]
@@ -437,9 +442,7 @@ mod tests {
     #[test]
     fn test_sample_exponential() {
         let mut rng = thread_rng();
-        let field = GaussianRandomField::sample_exponential(
-            1.0, 0.5, &rect_window(), 5, &mut rng,
-        );
+        let field = GaussianRandomField::sample_exponential(1.0, 0.5, &rect_window(), 5, &mut rng);
         assert_eq!(field.nrows(), 5);
         assert_eq!(field.ncols(), 5);
     }

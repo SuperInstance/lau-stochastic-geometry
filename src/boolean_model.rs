@@ -2,7 +2,7 @@
 
 use crate::poisson::{HomogeneousPoisson, Point2D, Window};
 use rand::Rng;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 /// Distribution of grain radii.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,7 +48,10 @@ pub struct BooleanModel {
 
 impl BooleanModel {
     pub fn new(ppp: HomogeneousPoisson, grain_distribution: GrainDistribution) -> Self {
-        Self { ppp, grain_distribution }
+        Self {
+            ppp,
+            grain_distribution,
+        }
     }
 
     /// Generate a realization: returns (center, radius) for each grain.
@@ -135,7 +138,12 @@ mod tests {
     use rand::thread_rng;
 
     fn make_model(intensity: f64, grain_r: f64) -> BooleanModel {
-        let w = Window::Rect { xmin: 0.0, xmax: 10.0, ymin: 0.0, ymax: 10.0 };
+        let w = Window::Rect {
+            xmin: 0.0,
+            xmax: 10.0,
+            ymin: 0.0,
+            ymax: 10.0,
+        };
         let ppp = HomogeneousPoisson::new(intensity, w);
         BooleanModel::new(ppp, GrainDistribution::Constant(grain_r))
     }
@@ -194,9 +202,7 @@ mod tests {
     #[test]
     fn test_is_covered() {
         let bm = make_model(1.0, 1.0);
-        let grains = vec![
-            (Point2D::new(5.0, 5.0), 2.0),
-        ];
+        let grains = vec![(Point2D::new(5.0, 5.0), 2.0)];
         assert!(bm.is_covered(&Point2D::new(5.0, 5.0), &grains));
         assert!(bm.is_covered(&Point2D::new(6.0, 5.0), &grains));
         assert!(!bm.is_covered(&Point2D::new(8.0, 8.0), &grains));
@@ -223,7 +229,12 @@ mod tests {
 
     #[test]
     fn test_uniform_grain_distribution() {
-        let w = Window::Rect { xmin: 0.0, xmax: 10.0, ymin: 0.0, ymax: 10.0 };
+        let w = Window::Rect {
+            xmin: 0.0,
+            xmax: 10.0,
+            ymin: 0.0,
+            ymax: 10.0,
+        };
         let ppp = HomogeneousPoisson::new(1.0, w);
         let bm = BooleanModel::new(ppp, GrainDistribution::Uniform { min: 0.1, max: 2.0 });
         let mut rng = thread_rng();
@@ -235,7 +246,12 @@ mod tests {
 
     #[test]
     fn test_exponential_grain_distribution() {
-        let w = Window::Rect { xmin: 0.0, xmax: 10.0, ymin: 0.0, ymax: 10.0 };
+        let w = Window::Rect {
+            xmin: 0.0,
+            xmax: 10.0,
+            ymin: 0.0,
+            ymax: 10.0,
+        };
         let ppp = HomogeneousPoisson::new(1.0, w);
         let bm = BooleanModel::new(ppp, GrainDistribution::Exponential { mean: 1.0 });
         let mut rng = thread_rng();

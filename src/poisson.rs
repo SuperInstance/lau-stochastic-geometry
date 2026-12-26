@@ -1,7 +1,7 @@
 //! Poisson point processes — homogeneous and inhomogeneous.
 
 use rand::Rng;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 /// A 2D point.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,23 +27,40 @@ impl Point2D {
 /// Bounding window for point processes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Window {
-    Rect { xmin: f64, xmax: f64, ymin: f64, ymax: f64 },
-    Disk { cx: f64, cy: f64, radius: f64 },
+    Rect {
+        xmin: f64,
+        xmax: f64,
+        ymin: f64,
+        ymax: f64,
+    },
+    Disk {
+        cx: f64,
+        cy: f64,
+        radius: f64,
+    },
 }
 
 impl Window {
     pub fn area(&self) -> f64 {
         match self {
-            Window::Rect { xmin, xmax, ymin, ymax } => (xmax - xmin) * (ymax - ymin),
+            Window::Rect {
+                xmin,
+                xmax,
+                ymin,
+                ymax,
+            } => (xmax - xmin) * (ymax - ymin),
             Window::Disk { radius, .. } => std::f64::consts::PI * radius * radius,
         }
     }
 
     pub fn contains(&self, p: &Point2D) -> bool {
         match self {
-            Window::Rect { xmin, xmax, ymin, ymax } => {
-                p.x >= *xmin && p.x <= *xmax && p.y >= *ymin && p.y <= *ymax
-            }
+            Window::Rect {
+                xmin,
+                xmax,
+                ymin,
+                ymax,
+            } => p.x >= *xmin && p.x <= *xmax && p.y >= *ymin && p.y <= *ymax,
             Window::Disk { cx, cy, radius } => {
                 ((p.x - cx).powi(2) + (p.y - cy).powi(2)).sqrt() <= *radius
             }
@@ -138,7 +155,12 @@ impl HomogeneousPoisson {
 
     fn sample_point_in_window<R: Rng + ?Sized>(&self, rng: &mut R) -> Point2D {
         match &self.window {
-            Window::Rect { xmin, xmax, ymin, ymax } => {
+            Window::Rect {
+                xmin,
+                xmax,
+                ymin,
+                ymax,
+            } => {
                 let x = rng.gen_range(*xmin..*xmax);
                 let y = rng.gen_range(*ymin..*ymax);
                 Point2D::new(x, y)
@@ -231,18 +253,19 @@ impl InhomogeneousPoisson {
 
     fn sample_uniform<R: Rng + ?Sized>(&self, rng: &mut R) -> Point2D {
         match &self.window {
-            Window::Rect { xmin, xmax, ymin, ymax } => {
-                Point2D::new(rng.gen_range(*xmin..*xmax), rng.gen_range(*ymin..*ymax))
-            }
-            Window::Disk { cx, cy, radius } => {
-                loop {
-                    let x = rng.gen_range(cx - radius..cx + radius);
-                    let y = rng.gen_range(cy - radius..cy + radius);
-                    if ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() <= *radius {
-                        return Point2D::new(x, y);
-                    }
+            Window::Rect {
+                xmin,
+                xmax,
+                ymin,
+                ymax,
+            } => Point2D::new(rng.gen_range(*xmin..*xmax), rng.gen_range(*ymin..*ymax)),
+            Window::Disk { cx, cy, radius } => loop {
+                let x = rng.gen_range(cx - radius..cx + radius);
+                let y = rng.gen_range(cy - radius..cy + radius);
+                if ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() <= *radius {
+                    return Point2D::new(x, y);
                 }
-            }
+            },
         }
     }
 }
@@ -298,7 +321,12 @@ mod tests {
     use rand::thread_rng;
 
     fn rect_window() -> Window {
-        Window::Rect { xmin: 0.0, xmax: 10.0, ymin: 0.0, ymax: 10.0 }
+        Window::Rect {
+            xmin: 0.0,
+            xmax: 10.0,
+            ymin: 0.0,
+            ymax: 10.0,
+        }
     }
 
     #[test]
@@ -367,13 +395,21 @@ mod tests {
 
     #[test]
     fn test_disk_window_area() {
-        let w = Window::Disk { cx: 0.0, cy: 0.0, radius: 1.0 };
+        let w = Window::Disk {
+            cx: 0.0,
+            cy: 0.0,
+            radius: 1.0,
+        };
         assert!((w.area() - std::f64::consts::PI).abs() < 1e-10);
     }
 
     #[test]
     fn test_disk_window_contains() {
-        let w = Window::Disk { cx: 0.0, cy: 0.0, radius: 1.0 };
+        let w = Window::Disk {
+            cx: 0.0,
+            cy: 0.0,
+            radius: 1.0,
+        };
         assert!(w.contains(&Point2D::new(0.0, 0.0)));
         assert!(w.contains(&Point2D::new(0.5, 0.5)));
         assert!(!w.contains(&Point2D::new(2.0, 0.0)));
@@ -388,11 +424,7 @@ mod tests {
 
     #[test]
     fn test_inhomogeneous_sample() {
-        let ppp = InhomogeneousPoisson::new(
-            |x, _y| x / 10.0,
-            rect_window(),
-            1.0,
-        );
+        let ppp = InhomogeneousPoisson::new(|x, _y| x / 10.0, rect_window(), 1.0);
         let mut rng = thread_rng();
         let points = ppp.sample(&mut rng);
         // All points should be in window
@@ -404,13 +436,12 @@ mod tests {
     #[test]
     fn test_inhomogeneous_expected_count() {
         // Uniform intensity 1.0 → should give area
-        let ppp = InhomogeneousPoisson::new(
-            |_x, _y| 1.0,
-            rect_window(),
-            1.0,
-        );
+        let ppp = InhomogeneousPoisson::new(|_x, _y| 1.0, rect_window(), 1.0);
         let expected = ppp.expected_count(100);
-        assert!((expected - 100.0).abs() < 5.0, "Expected ~100, got {expected}");
+        assert!(
+            (expected - 100.0).abs() < 5.0,
+            "Expected ~100, got {expected}"
+        );
     }
 
     #[test]

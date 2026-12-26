@@ -1,7 +1,7 @@
 //! Voronoi tessellation from random points.
 
 use crate::poisson::Point2D;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 /// A Voronoi cell: the region closest to a given seed point.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,7 +56,10 @@ impl VoronoiTessellation {
     /// Uses a simple incremental clipping algorithm (Sutherland-Hodgman style).
     pub fn from_points(points: Vec<Point2D>, window: crate::poisson::Window) -> Self {
         if points.is_empty() {
-            return VoronoiTessellation { cells: Vec::new(), window };
+            return VoronoiTessellation {
+                cells: Vec::new(),
+                window,
+            };
         }
 
         let cells: Vec<VoronoiCell> = points
@@ -204,7 +207,12 @@ mod tests {
     use rand::thread_rng;
 
     fn rect_window() -> Window {
-        Window::Rect { xmin: 0.0, xmax: 10.0, ymin: 0.0, ymax: 10.0 }
+        Window::Rect {
+            xmin: 0.0,
+            xmax: 10.0,
+            ymin: 0.0,
+            ymax: 10.0,
+        }
     }
 
     #[test]
@@ -251,7 +259,11 @@ mod tests {
         }
         let tess = VoronoiTessellation::from_points(points, rect_window());
         for cell in &tess.cells {
-            assert!(cell.area() >= 0.0, "Cell area was negative: {}", cell.area());
+            assert!(
+                cell.area() >= 0.0,
+                "Cell area was negative: {}",
+                cell.area()
+            );
         }
     }
 

@@ -3,14 +3,14 @@
 //! Models agent uncertainty as spatial point patterns and confidence regions as random sets.
 
 use crate::boolean_model::{BooleanModel, GrainDistribution};
-use crate::poisson::{HomogeneousPoisson, Point2D, Window};
-use crate::ripley::RipleysL;
 use crate::minkowski::MinkowskiFunctionals;
+use crate::poisson::{HomogeneousPoisson, Point2D, Window};
 use crate::random_field::{GaussianRandomField, MaternParams};
+use crate::ripley::RipleysL;
 use crate::voronoi::VoronoiTessellation;
-use rand::Rng;
-use serde::{Serialize, Deserialize};
 use nalgebra::DMatrix;
+use rand::Rng;
+use serde::{Deserialize, Serialize};
 
 /// An agent observation with uncertainty.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,11 +148,7 @@ impl AgentUncertainty {
         let bm = BooleanModel::new(
             HomogeneousPoisson::new(intensity, self.window.clone()),
             GrainDistribution::Constant(
-                observations
-                    .iter()
-                    .map(|o| o.sigma)
-                    .sum::<f64>()
-                    / n.max(1) as f64,
+                observations.iter().map(|o| o.sigma).sum::<f64>() / n.max(1) as f64,
             ),
         );
         let coverage_fraction = bm.coverage_fraction();
@@ -200,8 +196,8 @@ impl AgentUncertainty {
         rng: &mut R,
         grid_res: usize,
     ) -> DMatrix<f64> {
-        let mean_sigma = observations.iter().map(|o| o.sigma).sum::<f64>()
-            / observations.len().max(1) as f64;
+        let mean_sigma =
+            observations.iter().map(|o| o.sigma).sum::<f64>() / observations.len().max(1) as f64;
 
         let params = MaternParams::new(mean_sigma * mean_sigma, mean_sigma, 1.5);
         let grf = GaussianRandomField::new(params, grid_res);
@@ -221,7 +217,12 @@ mod tests {
     use rand::thread_rng;
 
     fn rect_window() -> Window {
-        Window::Rect { xmin: 0.0, xmax: 10.0, ymin: 0.0, ymax: 10.0 }
+        Window::Rect {
+            xmin: 0.0,
+            xmax: 10.0,
+            ymin: 0.0,
+            ymax: 10.0,
+        }
     }
 
     fn make_observations() -> Vec<AgentObservation> {
@@ -280,10 +281,7 @@ mod tests {
     #[test]
     fn test_simulate_uncertain_observations() {
         let au = AgentUncertainty::new(rect_window());
-        let true_points = vec![
-            Point2D::new(3.0, 3.0),
-            Point2D::new(7.0, 7.0),
-        ];
+        let true_points = vec![Point2D::new(3.0, 3.0), Point2D::new(7.0, 7.0)];
         let mut rng = thread_rng();
         let obs = au.simulate_uncertain_observations(&true_points, 0.5, 1.0, &mut rng);
         // With p=1.0, should get all points

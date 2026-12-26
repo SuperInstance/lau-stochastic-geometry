@@ -53,13 +53,26 @@ impl RipleysK {
     /// that falls within the window.
     fn edge_correction(&self, p: &Point2D, r: f64) -> f64 {
         match &self.window {
-            Window::Rect { xmin, xmax, ymin, ymax } => {
+            Window::Rect {
+                xmin,
+                xmax,
+                ymin,
+                ymax,
+            } => {
                 // For rectangular window, approximate edge correction
                 let mut weight = 1.0;
-                if p.x - r < *xmin { weight *= 1.0 - (*xmin - (p.x - r)) / (2.0 * r).max(1e-10); }
-                if p.x + r > *xmax { weight *= 1.0 - ((p.x + r) - *xmax) / (2.0 * r).max(1e-10); }
-                if p.y - r < *ymin { weight *= 1.0 - (*ymin - (p.y - r)) / (2.0 * r).max(1e-10); }
-                if p.y + r > *ymax { weight *= 1.0 - ((p.y + r) - *ymax) / (2.0 * r).max(1e-10); }
+                if p.x - r < *xmin {
+                    weight *= 1.0 - (*xmin - (p.x - r)) / (2.0 * r).max(1e-10);
+                }
+                if p.x + r > *xmax {
+                    weight *= 1.0 - ((p.x + r) - *xmax) / (2.0 * r).max(1e-10);
+                }
+                if p.y - r < *ymin {
+                    weight *= 1.0 - (*ymin - (p.y - r)) / (2.0 * r).max(1e-10);
+                }
+                if p.y + r > *ymax {
+                    weight *= 1.0 - ((p.y + r) - *ymax) / (2.0 * r).max(1e-10);
+                }
                 weight.max(0.01)
             }
             Window::Disk { cx, cy, radius } => {
@@ -91,7 +104,9 @@ pub struct RipleysL {
 
 impl RipleysL {
     pub fn new(points: Vec<Point2D>, window: Window) -> Self {
-        Self { k: RipleysK::new(points, window) }
+        Self {
+            k: RipleysK::new(points, window),
+        }
     }
 
     /// Compute L(r).
@@ -121,7 +136,12 @@ mod tests {
     use rand::{thread_rng, Rng};
 
     fn rect_window() -> Window {
-        Window::Rect { xmin: 0.0, xmax: 10.0, ymin: 0.0, ymax: 10.0 }
+        Window::Rect {
+            xmin: 0.0,
+            xmax: 10.0,
+            ymin: 0.0,
+            ymax: 10.0,
+        }
     }
 
     #[test]
@@ -177,10 +197,7 @@ mod tests {
 
         let l_val = l.compute(1.0);
         // Under CSR, L(r) ≈ 0
-        assert!(
-            l_val.abs() < 2.0,
-            "L(1.0) = {l_val}, expected near 0"
-        );
+        assert!(l_val.abs() < 2.0, "L(1.0) = {l_val}, expected near 0");
     }
 
     #[test]
@@ -192,9 +209,7 @@ mod tests {
     #[test]
     fn test_csr_k_formula() {
         let r = 2.0;
-        assert!(
-            (RipleysK::csr_k(r) - std::f64::consts::PI * 4.0).abs() < 1e-10
-        );
+        assert!((RipleysK::csr_k(r) - std::f64::consts::PI * 4.0).abs() < 1e-10);
     }
 
     #[test]
@@ -222,16 +237,26 @@ mod tests {
     fn test_k_function_clustered_pattern() {
         // Create a clustered pattern: points near origin
         let points: Vec<Point2D> = (0..20)
-            .map(|_| Point2D::new(
-                rand::thread_rng().gen_range(-0.5..0.5),
-                rand::thread_rng().gen_range(-0.5..0.5),
-            ))
+            .map(|_| {
+                Point2D::new(
+                    rand::thread_rng().gen_range(-0.5..0.5),
+                    rand::thread_rng().gen_range(-0.5..0.5),
+                )
+            })
             .collect();
-        let w = Window::Rect { xmin: -5.0, xmax: 5.0, ymin: -5.0, ymax: 5.0 };
+        let w = Window::Rect {
+            xmin: -5.0,
+            xmax: 5.0,
+            ymin: -5.0,
+            ymax: 5.0,
+        };
         let k = RipleysK::new(points, w);
         let k_val = k.compute(1.0);
         let theoretical = std::f64::consts::PI;
         // Clustered → K(r) > π r²
-        assert!(k_val > theoretical, "Clustered K(1)={k_val} should be > π={theoretical}");
+        assert!(
+            k_val > theoretical,
+            "Clustered K(1)={k_val} should be > π={theoretical}"
+        );
     }
 }
