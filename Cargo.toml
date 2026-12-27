@@ -1,8 +1,10 @@
 [package]
 name = "lau-stochastic-geometry"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 license = "MIT"
+readme = "README.md"
+documentation = "https://docs.rs/lau-stochastic-geometry"
 exclude = ["AGENT.md", "CLAUDE.md", "memory/", "target/"]
 repository = "https://github.com/SuperInstance/lau-stochastic-geometry"
 description = "Stochastic geometry for agent uncertainty — Poisson processes, random tessellations, and spatial statistics"
