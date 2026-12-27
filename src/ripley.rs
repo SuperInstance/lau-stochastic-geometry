@@ -15,33 +15,33 @@ impl RipleysK {
         Self { points, window }
     }
 
-    /// Compute K(r) using the border-corrected estimator.
-    /// K(r) = (1/λ) * (1/n) * Σᵢ Σⱼ≠ᵢ I(d(i,j) ≤ r) / w(i,j)
-    /// where w(i,j) is the edge correction weight.
+    /// Ripley's K at radius `r` with the translation edge correction
+    /// (Ohser). NaN with fewer than two points, more than 5000, a point outside
+    /// the window, or a radius too large to correct.
     pub fn compute(&self, r: f64) -> f64 {
         let n = self.points.len();
-        if n < 2 {
-            return 0.0;
+        if !(2..=5000).contains(&n)
+            || !(r >= 0.0)
+            || self.window.validate().is_err()
+            || !self.points.iter().all(|p| self.window.contains(p))
+        {
+            return f64::NAN;
         }
-
-        let lambda = n as f64 / self.window.area();
+        let area = self.window.area();
         let mut sum = 0.0;
-
         for i in 0..n {
             for j in 0..n {
-                if i == j {
+                if i == j || self.points[i].distance_to(&self.points[j]) > r {
                     continue;
                 }
-                let d = self.points[i].distance_to(&self.points[j]);
-                if d <= r {
-                    // Simple edge correction: fraction of circumference within window
-                    let weight = self.edge_correction(&self.points[i], r);
-                    sum += 1.0 / weight;
+                let overlap = self.overlap(&self.points[i], &self.points[j]);
+                if overlap <= area * 1e-12 {
+                    return f64::NAN;
                 }
+                sum += 1.0 / overlap;
             }
         }
-
-        sum / (lambda * n as f64)
+        sum * area * area / (n as f64 * (n - 1) as f64)
     }
 
     /// Compute K(r) for multiple radii.
@@ -49,29 +49,17 @@ impl RipleysK {
         radii.iter().map(|&r| (r, self.compute(r))).collect()
     }
 
-    /// Edge correction weight: fraction of circumference at distance r from point p
-    /// that falls within the window.
-    fn edge_correction(&self, p: &Point2D, r: f64) -> f64 {
-        match &self.window {
-            Window::Rect { xmin, xmax, ymin, ymax } => {
-                // For rectangular window, approximate edge correction
-                let mut weight = 1.0;
-                if p.x - r < *xmin { weight *= 1.0 - (*xmin - (p.x - r)) / (2.0 * r).max(1e-10); }
-                if p.x + r > *xmax { weight *= 1.0 - ((p.x + r) - *xmax) / (2.0 * r).max(1e-10); }
-                if p.y - r < *ymin { weight *= 1.0 - (*ymin - (p.y - r)) / (2.0 * r).max(1e-10); }
-                if p.y + r > *ymax { weight *= 1.0 - ((p.y + r) - *ymax) / (2.0 * r).max(1e-10); }
-                weight.max(0.01)
+    /// Area shared by the window and its copy moved by `q - p`.
+    fn overlap(&self, p: &Point2D, q: &Point2D) -> f64 {
+        match self.window {
+            Window::Rect { .. } => {
+                (self.window.width() - (q.x - p.x).abs())
+                    * (self.window.height() - (q.y - p.y).abs())
             }
-            Window::Disk { cx, cy, radius } => {
-                let dist_to_center = ((p.x - cx).powi(2) + (p.y - cy).powi(2)).sqrt();
-                if dist_to_center + r <= *radius {
-                    1.0
-                } else {
-                    // Approximate
-                    let max_dist = dist_to_center + r;
-                    let overlap = (2.0 * radius - max_dist + r).min(2.0 * r) / (2.0 * r);
-                    overlap.max(0.01)
-                }
+            Window::Disk { radius, .. } => {
+                let d = p.distance_to(q).min(2.0 * radius);
+                2.0 * radius * radius * (d / (2.0 * radius)).acos()
+                    - 0.5 * d * (4.0 * radius * radius - d * d).max(0.0).sqrt()
             }
         }
     }
@@ -91,15 +79,14 @@ pub struct RipleysL {
 
 impl RipleysL {
     pub fn new(points: Vec<Point2D>, window: Window) -> Self {
-        Self { k: RipleysK::new(points, window) }
+        Self {
+            k: RipleysK::new(points, window),
+        }
     }
 
     /// Compute L(r).
     pub fn compute(&self, r: f64) -> f64 {
         let k_r = self.k.compute(r);
-        if k_r < 0.0 {
-            return -r;
-        }
         (k_r / std::f64::consts::PI).sqrt() - r
     }
 
@@ -121,7 +108,12 @@ mod tests {
     use rand::{thread_rng, Rng};
 
     fn rect_window() -> Window {
-        Window::Rect { xmin: 0.0, xmax: 10.0, ymin: 0.0, ymax: 10.0 }
+        Window::Rect {
+            xmin: 0.0,
+            xmax: 10.0,
+            ymin: 0.0,
+            ymax: 10.0,
+        }
     }
 
     #[test]
@@ -129,7 +121,7 @@ mod tests {
         // For CSR, K(r) ≈ π r²
         let mut rng = thread_rng();
         let ppp = HomogeneousPoisson::new(2.0, rect_window());
-        let points = ppp.sample(&mut rng);
+        let points = ppp.sample(&mut rng).unwrap();
         let k = RipleysK::new(points, rect_window());
 
         let r = 1.0;
@@ -145,20 +137,20 @@ mod tests {
     #[test]
     fn test_k_function_zero_points() {
         let k = RipleysK::new(vec![], rect_window());
-        assert!((k.compute(1.0)).abs() < 1e-10);
+        assert!(k.compute(1.0).is_nan());
     }
 
     #[test]
     fn test_k_function_one_point() {
         let k = RipleysK::new(vec![Point2D::new(5.0, 5.0)], rect_window());
-        assert!((k.compute(1.0)).abs() < 1e-10);
+        assert!(k.compute(1.0).is_nan());
     }
 
     #[test]
     fn test_k_function_increases_with_r() {
         let mut rng = thread_rng();
         let ppp = HomogeneousPoisson::new(1.0, rect_window());
-        let points = ppp.sample(&mut rng);
+        let points = ppp.sample(&mut rng).unwrap();
         let k = RipleysK::new(points, rect_window());
 
         let k1 = k.compute(0.5);
@@ -172,15 +164,12 @@ mod tests {
     fn test_l_function_near_zero_for_csr() {
         let mut rng = thread_rng();
         let ppp = HomogeneousPoisson::new(2.0, rect_window());
-        let points = ppp.sample(&mut rng);
+        let points = ppp.sample(&mut rng).unwrap();
         let l = RipleysL::new(points, rect_window());
 
         let l_val = l.compute(1.0);
         // Under CSR, L(r) ≈ 0
-        assert!(
-            l_val.abs() < 2.0,
-            "L(1.0) = {l_val}, expected near 0"
-        );
+        assert!(l_val.abs() < 2.0, "L(1.0) = {l_val}, expected near 0");
     }
 
     #[test]
@@ -192,9 +181,7 @@ mod tests {
     #[test]
     fn test_csr_k_formula() {
         let r = 2.0;
-        assert!(
-            (RipleysK::csr_k(r) - std::f64::consts::PI * 4.0).abs() < 1e-10
-        );
+        assert!((RipleysK::csr_k(r) - std::f64::consts::PI * 4.0).abs() < 1e-10);
     }
 
     #[test]
@@ -222,16 +209,26 @@ mod tests {
     fn test_k_function_clustered_pattern() {
         // Create a clustered pattern: points near origin
         let points: Vec<Point2D> = (0..20)
-            .map(|_| Point2D::new(
-                rand::thread_rng().gen_range(-0.5..0.5),
-                rand::thread_rng().gen_range(-0.5..0.5),
-            ))
+            .map(|_| {
+                Point2D::new(
+                    rand::thread_rng().gen_range(-0.5..0.5),
+                    rand::thread_rng().gen_range(-0.5..0.5),
+                )
+            })
             .collect();
-        let w = Window::Rect { xmin: -5.0, xmax: 5.0, ymin: -5.0, ymax: 5.0 };
+        let w = Window::Rect {
+            xmin: -5.0,
+            xmax: 5.0,
+            ymin: -5.0,
+            ymax: 5.0,
+        };
         let k = RipleysK::new(points, w);
         let k_val = k.compute(1.0);
         let theoretical = std::f64::consts::PI;
         // Clustered → K(r) > π r²
-        assert!(k_val > theoretical, "Clustered K(1)={k_val} should be > π={theoretical}");
+        assert!(
+            k_val > theoretical,
+            "Clustered K(1)={k_val} should be > π={theoretical}"
+        );
     }
 }

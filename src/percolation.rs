@@ -46,11 +46,19 @@ impl PercolationDetector {
     }
 
     /// Check if a Boolean model realization percolates.
-    pub fn check(
-        &self,
-        grains: &[(Point2D, f64)],
-        window: &Window,
-    ) -> PercolationResult {
+    pub fn check(&self, grains: &[(Point2D, f64)], window: &Window) -> PercolationResult {
+        if self.grid_res == 0
+            || self.grid_res > crate::poisson::MAX_GRID
+            || window.validate().is_err()
+        {
+            // not known: the fraction and parameter are NaN
+            return PercolationResult {
+                parameter: f64::NAN,
+                percolates: false,
+                largest_component_fraction: f64::NAN,
+                num_components: 0,
+            };
+        }
         let grid = self.build_grid(grains, window);
         let (components, labels) = self.find_components(&grid);
 
@@ -75,7 +83,9 @@ impl PercolationDetector {
         }
     }
 
-    /// Find the critical intensity for percolation using binary search.
+    /// Smallest intensity (by bisection on simulations) at which the chance of
+    /// percolating reaches `target_probability`. `None` for invalid input or if
+    /// the target is not reached within the sampling limit.
     pub fn find_critical_intensity<R: Rng + ?Sized>(
         &self,
         grain_radius: f64,
@@ -83,55 +93,65 @@ impl PercolationDetector {
         rng: &mut R,
         trials: usize,
         target_probability: f64,
-    ) -> f64 {
-        let mut lo = 0.0;
-        let mut hi = 5.0; // Start with high upper bound
-
-        // Increase upper bound if needed
-        for _ in 0..5 {
-            if self.estimate_percolation_probability(lo, hi, grain_radius, window, rng, trials)
-                >= target_probability
-            {
+    ) -> Option<f64> {
+        if !(1..=10_000).contains(&trials)
+            || !(target_probability > 0.0 && target_probability <= 1.0)
+            || !(grain_radius > 0.0 && grain_radius.is_finite())
+            || window.validate().is_err()
+            || !(1..=crate::poisson::MAX_GRID).contains(&self.grid_res)
+        {
+            return None;
+        }
+        let mut reached = |intensity: f64| {
+            self.estimate_percolation_probability(intensity, grain_radius, window, rng, trials)
+                .map(|p| p >= target_probability)
+        };
+        let (mut lo, mut hi) = (0.0, 5.0 / window.area().max(1.0));
+        let mut found = false;
+        for _ in 0..24 {
+            if reached(hi)? {
+                found = true;
                 break;
             }
             lo = hi;
             hi *= 2.0;
         }
-
-        // Binary search
+        if !found {
+            return None;
+        }
         for _ in 0..20 {
             let mid = (lo + hi) / 2.0;
-            let prob = self.estimate_percolation_probability(lo, mid, grain_radius, window, rng, trials);
-            if prob < target_probability {
-                lo = mid;
-            } else {
+            if reached(mid)? {
                 hi = mid;
+            } else {
+                lo = mid;
             }
         }
-
-        (lo + hi) / 2.0
+        Some((lo + hi) / 2.0)
     }
 
     fn estimate_percolation_probability<R: Rng + ?Sized>(
         &self,
-        _lo: f64,
         intensity: f64,
         grain_radius: f64,
         window: &Window,
         rng: &mut R,
         trials: usize,
-    ) -> f64 {
+    ) -> Option<f64> {
         let ppp = crate::poisson::HomogeneousPoisson::new(intensity, window.clone());
-        let bm = BooleanModel::new(ppp, crate::boolean_model::GrainDistribution::Constant(grain_radius));
+        let bm = BooleanModel::new(
+            ppp,
+            crate::boolean_model::GrainDistribution::Constant(grain_radius),
+        );
         let mut percolation_count = 0;
         for _ in 0..trials {
-            let grains = bm.sample(rng);
+            let grains = bm.sample(rng).ok()?;
             let result = self.check(&grains, window);
             if result.percolates {
                 percolation_count += 1;
             }
         }
-        percolation_count as f64 / trials as f64
+        Some(percolation_count as f64 / trials as f64)
     }
 
     fn build_grid(&self, grains: &[(Point2D, f64)], window: &Window) -> Vec<Vec<bool>> {
@@ -159,7 +179,10 @@ impl PercolationDetector {
     }
 
     /// Find connected components using flood fill.
-    fn find_components(&self, grid: &Vec<Vec<bool>>) -> (Vec<Vec<(usize, usize)>>, Vec<Vec<usize>>) {
+    fn find_components(
+        &self,
+        grid: &Vec<Vec<bool>>,
+    ) -> (Vec<Vec<(usize, usize)>>, Vec<Vec<usize>>) {
         let n = grid.len();
         let mut labels = vec![vec![0usize; n]; n];
         let mut components: Vec<Vec<(usize, usize)>> = Vec::new();
@@ -178,10 +201,18 @@ impl PercolationDetector {
                         component.push((ci, cj));
 
                         // 4-connectivity neighbors
-                        if ci > 0 { stack.push((ci - 1, cj)); }
-                        if ci + 1 < n { stack.push((ci + 1, cj)); }
-                        if cj > 0 { stack.push((ci, cj - 1)); }
-                        if cj + 1 < n { stack.push((ci, cj + 1)); }
+                        if ci > 0 {
+                            stack.push((ci - 1, cj));
+                        }
+                        if ci + 1 < n {
+                            stack.push((ci + 1, cj));
+                        }
+                        if cj > 0 {
+                            stack.push((ci, cj - 1));
+                        }
+                        if cj + 1 < n {
+                            stack.push((ci, cj + 1));
+                        }
                     }
                     components.push(component);
                     current_label += 1;
@@ -200,7 +231,9 @@ impl PercolationDetector {
         }
 
         // Find labels that touch left edge and right edge (horizontal percolation)
-        if self.direction == PercolationDirection::Horizontal || self.direction == PercolationDirection::Both {
+        if self.direction == PercolationDirection::Horizontal
+            || self.direction == PercolationDirection::Both
+        {
             let mut left_labels = std::collections::HashSet::new();
             for j in 0..n {
                 if labels[0][j] > 0 {
@@ -215,7 +248,9 @@ impl PercolationDetector {
         }
 
         // Find labels that touch bottom edge and top edge (vertical percolation)
-        if self.direction == PercolationDirection::Vertical || self.direction == PercolationDirection::Both {
+        if self.direction == PercolationDirection::Vertical
+            || self.direction == PercolationDirection::Both
+        {
             let mut bottom_labels = std::collections::HashSet::new();
             for i in 0..n {
                 if labels[i][0] > 0 {
@@ -241,7 +276,12 @@ mod tests {
     use rand::thread_rng;
 
     fn rect_window() -> Window {
-        Window::Rect { xmin: 0.0, xmax: 10.0, ymin: 0.0, ymax: 10.0 }
+        Window::Rect {
+            xmin: 0.0,
+            xmax: 10.0,
+            ymin: 0.0,
+            ymax: 10.0,
+        }
     }
 
     #[test]
@@ -253,7 +293,7 @@ mod tests {
 
         let mut percolates = false;
         for _ in 0..10 {
-            let grains = bm.sample(&mut rng);
+            let grains = bm.sample(&mut rng).unwrap();
             let result = det.check(&grains, &rect_window());
             if result.percolates {
                 percolates = true;
@@ -271,7 +311,7 @@ mod tests {
 
         let mut percolates = false;
         for _ in 0..5 {
-            let grains = bm.sample(&mut rng);
+            let grains = bm.sample(&mut rng).unwrap();
             let result = det.check(&grains, &rect_window());
             if result.percolates {
                 percolates = true;
@@ -305,7 +345,7 @@ mod tests {
         let ppp = HomogeneousPoisson::new(0.1, rect_window());
         let bm = BooleanModel::new(ppp, GrainDistribution::Constant(1.0));
         let mut rng = thread_rng();
-        let grains = bm.sample(&mut rng);
+        let grains = bm.sample(&mut rng).unwrap();
         let result = det.check(&grains, &rect_window());
         assert!(result.largest_component_fraction >= 0.0);
         assert!(result.largest_component_fraction <= 1.0);
@@ -313,8 +353,7 @@ mod tests {
 
     #[test]
     fn test_percolation_horizontal_only() {
-        let det = PercolationDetector::new(50)
-            .with_direction(PercolationDirection::Horizontal);
+        let det = PercolationDetector::new(50).with_direction(PercolationDirection::Horizontal);
         let grains = vec![(Point2D::new(5.0, 5.0), 15.0)];
         let result = det.check(&grains, &rect_window());
         assert!(result.percolates);
@@ -322,8 +361,7 @@ mod tests {
 
     #[test]
     fn test_percolation_vertical_only() {
-        let det = PercolationDetector::new(50)
-            .with_direction(PercolationDirection::Vertical);
+        let det = PercolationDetector::new(50).with_direction(PercolationDirection::Vertical);
         let grains = vec![(Point2D::new(5.0, 5.0), 15.0)];
         let result = det.check(&grains, &rect_window());
         assert!(result.percolates);
@@ -334,7 +372,12 @@ mod tests {
         // Higher intensity should have higher percolation probability
         let det = PercolationDetector::new(30);
         let mut rng = thread_rng();
-        let w = Window::Rect { xmin: 0.0, xmax: 5.0, ymin: 0.0, ymax: 5.0 };
+        let w = Window::Rect {
+            xmin: 0.0,
+            xmax: 5.0,
+            ymin: 0.0,
+            ymax: 5.0,
+        };
 
         let mut count_low = 0;
         let mut count_high = 0;
@@ -343,15 +386,22 @@ mod tests {
         for _ in 0..trials {
             let ppp_low = HomogeneousPoisson::new(0.1, w.clone());
             let bm_low = BooleanModel::new(ppp_low, GrainDistribution::Constant(0.5));
-            let result = det.check(&bm_low.sample(&mut rng), &w);
-            if result.percolates { count_low += 1; }
+            let result = det.check(&bm_low.sample(&mut rng).unwrap(), &w);
+            if result.percolates {
+                count_low += 1;
+            }
 
             let ppp_high = HomogeneousPoisson::new(1.0, w.clone());
             let bm_high = BooleanModel::new(ppp_high, GrainDistribution::Constant(0.5));
-            let result = det.check(&bm_high.sample(&mut rng), &w);
-            if result.percolates { count_high += 1; }
+            let result = det.check(&bm_high.sample(&mut rng).unwrap(), &w);
+            if result.percolates {
+                count_high += 1;
+            }
         }
 
-        assert!(count_high >= count_low, "Higher intensity should percolate at least as often");
+        assert!(
+            count_high >= count_low,
+            "Higher intensity should percolate at least as often"
+        );
     }
 }
